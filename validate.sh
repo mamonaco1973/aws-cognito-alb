@@ -1,119 +1,135 @@
 #!/bin/bash
-# ===============================================================================
+# ================================================================================
 # File: validate.sh
-# ===============================================================================
+# ================================================================================
+#
+# Purpose:
+#   Checks, without signing in, that the load balancer guards the app:
+#
+#     1. http://  redirects to https://
+#     2. GET /           redirects to the Cognito Hosted UI (no session)
+#     3. GET /notes      401 (API routes deny instead of redirecting)
+#     4. GET /whoami     401
+#     5. GET /signed-out 200 (the one public page)
+#     6. A hand-made request with a forged x-amzn-oidc-data header, sent
+#        straight to list-notes-alb with "aws lambda invoke", is rejected
+#        with 401 by the function's own signature check.
+#
+#   Then prints the URL to open in a browser.
+# ================================================================================
 
-# ------------------------------------------------------------------------------
-# Step 1: Print out test web application URL.
-# ------------------------------------------------------------------------------
-# ------------------------------------------------------------------------------
-# SELECT WEB BUCKET BY PREFIX
-# ------------------------------------------------------------------------------
-# Finds the S3 bucket used for hosting the web client by matching a
-# known prefix. Exactly one bucket must match.
-# ------------------------------------------------------------------------------
-PREFIX="cnotes"
-
-read -r -a BUCKETS <<< "$(aws s3api list-buckets \
-  --query "Buckets[?starts_with(Name, \`${PREFIX}\`)].Name" \
-  --output text)"
-
-# ------------------------------------------------------------------------------
-# ENFORCE A SINGLE BUCKET MATCH
-# ------------------------------------------------------------------------------
-# Avoids deploying to the wrong bucket by requiring exactly one match.
-# ------------------------------------------------------------------------------
-if [[ "${#BUCKETS[@]}" -eq 0 ]]; then
-  echo "ERROR: No S3 bucket found starting with '${PREFIX}'" >&2
-  exit 1
-elif [[ "${#BUCKETS[@]}" -gt 1 ]]; then
-  echo "ERROR: Multiple S3 buckets found starting with '${PREFIX}':" >&2
-  for b in "${BUCKETS[@]}"; do
-    echo "  - ${b}" >&2
-  done
-  exit 1
-fi
-
-BUCKET_NAME="${BUCKETS[0]}"
-echo "NOTE: Bucket name is ${BUCKET_NAME}"
-
-# ------------------------------------------------------------------------------
-# DETERMINE BUCKET REGION
-# ------------------------------------------------------------------------------
-# S3 returns "None" for buckets in us-east-1. Normalize this to the
-# canonical region name so we can build a correct bucket URL.
-# ------------------------------------------------------------------------------
-REGION=$(aws s3api get-bucket-location \
-  --bucket "${BUCKET_NAME}" \
-  --query "LocationConstraint" \
-  --output text)
-
-if [[ "${REGION}" == "None" ]]; then
-  REGION="us-east-1"
-fi
-
-# ------------------------------------------------------------------------------
-# BUILD REGION-AWARE BUCKET URL
-# ------------------------------------------------------------------------------
-# Used for redirect URIs (callback.html) and other hosted assets.
-# ------------------------------------------------------------------------------
-BUCKET_URL="https://${BUCKET_NAME}.s3.${REGION}.amazonaws.com"
-
-echo "NOTE: Test application URL - ${BUCKET_URL}/index.html"
-
-# ------------------------------------------------------------------------------
-# Step 2: Discover API Gateway endpoint
-# ------------------------------------------------------------------------------
 export AWS_DEFAULT_REGION="us-east-1"
 
-API_ID=$(aws apigatewayv2 get-apis \
-  --query "Items[?Name=='notes-api-cognito'].ApiId" \
-  --output text)
+set -uo pipefail
 
-if [[ -z "${API_ID}" || "${API_ID}" == "None" ]]; then
-  echo "ERROR: No API found with name 'notes-api-cognito'"
+cd "$(dirname "$0")"
+source ./lab.env
+
+APP_URL=$(terraform -chdir=01-core output -raw app_url 2>/dev/null)
+COGNITO_DOMAIN=$(terraform -chdir=01-core output -raw cognito_domain 2>/dev/null)
+ALB_ARN=$(terraform -chdir=01-core output -raw alb_arn 2>/dev/null)
+POOL_ID=$(terraform -chdir=01-core output -raw user_pool_id 2>/dev/null)
+CLIENT_ID=$(terraform -chdir=01-core output -raw app_client_id 2>/dev/null)
+ISSUER="https://cognito-idp.${AWS_DEFAULT_REGION}.amazonaws.com/${POOL_ID}"
+
+if [[ -z "${APP_URL}" || -z "${COGNITO_DOMAIN}" ]]; then
+  echo "ERROR: Could not read Terraform outputs from 01-core. Run ./apply.sh first."
   exit 1
 fi
 
-API_BASE=$(aws apigatewayv2 get-api \
-  --api-id "${API_ID}" \
-  --query "ApiEndpoint" \
-  --output text)
+HOST="${APP_URL#https://}"
+PASS=0
+FAIL=0
 
-# ------------------------------------------------------------------------------
-# Step 3: Print Google OAuth values needed for Cognito federation.
-# ------------------------------------------------------------------------------
-# Google Console needs:
-#   - Authorized JavaScript origins: where your SPA runs (this S3 origin)
-#   - Authorized redirect URIs: where Google sends the auth response (Cognito)
-# ------------------------------------------------------------------------------
+result() {
+  # result <ok 0|1> <label> <detail>
+  if [[ "$1" -eq 0 ]]; then
+    PASS=$((PASS + 1)); printf "  PASS  %-28s %s\n" "$2" "$3"
+  else
+    FAIL=$((FAIL + 1)); printf "  FAIL  %-28s %s\n" "$2" "$3"
+  fi
+}
 
-# Pull Cognito domain prefix from Terraform outputs (01-lambdas)
-COGNITO_DOMAIN="$(terraform -chdir=01-lambdas output -raw cognito_domain 2>/dev/null)"
+# --------------------------------------------------------------------------------
+# Wait for the new DNS name and the ALB to answer (a fresh ALB can take a
+# minute or two after Terraform finishes).
+# --------------------------------------------------------------------------------
+echo "NOTE: Waiting for ${APP_URL} to answer..."
+for i in $(seq 1 36); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${APP_URL}/signed-out" || true)
+  [[ "${code}" == "200" ]] && break
+  sleep 5
+done
 
-if [[ -z "${COGNITO_DOMAIN}" ]]; then
-  echo "ERROR: Could not read Terraform output 'cognito_domain' from 01-lambdas."
-  echo "       Run './apply.sh' (or 'terraform -chdir=01-lambdas apply') first."
-  exit 1
+# status_and_location <url> -> "<code> <location>"
+probe() {
+  curl -s -o /dev/null --max-time 10 -w '%{http_code} %{redirect_url}' "$1" || echo "000 "
+}
+
+read -r code loc <<< "$(probe "http://${HOST}/")"
+[[ "${code}" == "301" && "${loc}" == https://${HOST}* ]]
+result $? "http -> https" "${code} ${loc}"
+
+read -r code loc <<< "$(probe "${APP_URL}/")"
+[[ "${code}" == "302" && "${loc}" == "https://${COGNITO_DOMAIN}/oauth2/authorize"* ]]
+result $? "GET / -> Hosted UI" "${code} ${loc%%\?*}"
+
+read -r code loc <<< "$(probe "${APP_URL}/notes")"
+[[ "${code}" == "401" ]]
+result $? "GET /notes denied" "${code}"
+
+read -r code loc <<< "$(probe "${APP_URL}/whoami")"
+[[ "${code}" == "401" ]]
+result $? "GET /whoami denied" "${code}"
+
+read -r code loc <<< "$(probe "${APP_URL}/signed-out")"
+[[ "${code}" == "200" ]]
+result $? "GET /signed-out public" "${code}"
+
+# --------------------------------------------------------------------------------
+# Forged identity sent straight to a function. Every unsigned field is right
+# (this ALB as signer, the real issuer and client), but no one outside AWS
+# holds the ALB's signing key, so the signature cannot be; the function must
+# refuse it.
+# --------------------------------------------------------------------------------
+b64url() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
+
+FORGED_HDR=$(printf '{"alg":"ES256","kid":"00000000-0000-0000-0000-000000000000","signer":"%s","iss":"%s","client":"%s","exp":9999999999}' "${ALB_ARN}" "${ISSUER}" "${CLIENT_ID}" | b64url)
+FORGED_PAY=$(printf '{"sub":"someone-else","email":"attacker@example.com","exp":9999999999}' | b64url)
+FORGED="${FORGED_HDR}.${FORGED_PAY}.AAAA"
+
+EVENT=$(jq -n --arg tok "${FORGED}" '{
+  httpMethod: "GET", path: "/notes", isBase64Encoded: false, body: "",
+  headers: { "x-amzn-oidc-identity": "someone-else", "x-amzn-oidc-data": $tok }
+}')
+
+OUT=$(mktemp)
+if aws lambda invoke --function-name list-notes-alb \
+     --cli-binary-format raw-in-base64-out \
+     --payload "${EVENT}" "${OUT}" > /dev/null 2>&1; then
+  status=$(jq -r '.statusCode' "${OUT}")
+  reason=$(jq -r '.body | fromjson | .error' "${OUT}" 2>/dev/null)
+  [[ "${status}" == "401" ]]
+  result $? "forged header rejected" "${status} ${reason}"
+else
+  result 1 "forged header rejected" "aws lambda invoke failed"
 fi
+rm -f "${OUT}"
 
-COGNITO_IDP_RESPONSE_URL="https://${COGNITO_DOMAIN}.auth.${REGION}.amazoncognito.com/oauth2/idpresponse"
+# --------------------------------------------------------------------------------
+# Summary
+# --------------------------------------------------------------------------------
+echo ""
+echo "========================================"
+echo "BUILD VALIDATION RESULTS"
+echo "========================================"
+echo "  Checks passed : ${PASS}"
+echo "  Checks failed : ${FAIL}"
+echo "  App           : ${APP_URL}"
+echo "  Hosted UI     : https://${COGNITO_DOMAIN}"
+echo "========================================"
+echo "Open the app URL, choose Sign up on the"
+echo "Cognito page, and confirm your email."
+echo "========================================"
 
-echo ""
-echo "================================================================================="
-echo "Google Cloud Console (OAuth Client) values"
-echo "================================================================================="
-echo "Authorized JavaScript origins:"
-echo "  ${BUCKET_URL}"
-echo ""
-echo "Authorized redirect URIs:"
-echo "  ${COGNITO_IDP_RESPONSE_URL}"
-echo "================================================================================="
-
-echo ""
-echo "================================================================================="
-echo "  Deployment validated!"
-echo "================================================================================="
-echo "  API : ${API_BASE}"
-echo "  Web : ${BUCKET_URL}/index.html"
-echo "================================================================================="
+[[ "${FAIL}" -eq 0 ]]

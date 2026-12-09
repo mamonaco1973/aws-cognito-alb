@@ -6,6 +6,5 @@
 *.pem
 *.pub
 *.zip
-index.html
-config.json
 
+build/

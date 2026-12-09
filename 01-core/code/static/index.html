@@ -6,7 +6,7 @@
         content="no-store, no-cache, must-revalidate, max-age=0"/>
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
-  <title>Notes Demo</title>
+  <title>Notes Demo (ALB sign-in)</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <style>
@@ -157,6 +157,26 @@
 
     body.busy { cursor: wait; }
 
+    /* ===================== Who am I ===================== */
+
+    .who { font-size: 13px; color: #94a3b8; }
+
+    .modal.wide { max-width: 760px; }
+
+    pre.json {
+      margin: 0;
+      max-height: 60vh;
+      overflow: auto;
+      padding: 10px;
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+
     body.busy button,
     body.busy input,
     body.busy textarea {
@@ -170,10 +190,11 @@
 
 <header>
   <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-    <h1>Notes Demo</h1>
-    <div style="display:flex; gap:8px;">
-      <button id="btnLogin" class="secondary">Sign in</button>
-      <button id="btnLogout" class="secondary" style="display:none;">Sign out</button>
+    <h1>Notes Demo <span class="who">· signed in by the load balancer</span></h1>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <span id="whoLabel" class="who"></span>
+      <button id="btnWhoami" class="secondary">Who am I</button>
+      <button id="btnLogout" class="secondary">Sign out</button>
     </div>
   </div>
 </header>
@@ -227,41 +248,48 @@
   </div>
 </div>
 
+<!-- ===================== Who am I Modal ===================== -->
+
+<div id="whoModal" class="modal-backdrop">
+  <div class="modal wide">
+    <div class="modal-header">
+      <div>What the load balancer sent</div>
+      <div style="flex:1;"></div>
+      <button id="btnWhoClose" class="secondary">Close</button>
+    </div>
+    <div class="modal-body">
+      <pre id="whoJson" class="json"></pre>
+    </div>
+  </div>
+</div>
+
 <!-- Busy Overlay -->
 <div id="busyOverlay" class="busy-overlay">
   <div class="busy-box">Working…</div>
 </div>
 
 <script>
-  // ===================== Config =====================
-  const API_BASE_URL = "${API_BASE}";
+  // ===================== Auth =======================
+  // There is no sign-in code here. The load balancer signed the user in
+  // with Cognito before it served this page, and keeps the session in an
+  // HttpOnly cookie the browser sends with every same-origin request.
+  //
+  // API calls that arrive without a valid session get 401 from the load
+  // balancer (it cannot redirect a fetch to the Cognito login page), so on
+  // a 401 the page reloads itself, and the reload is redirected to sign in.
 
-  // Cognito runtime config loaded from /config.json
-  let AUTH = null;
-
-  async function loadAuthConfig() {
-    const res = await fetch("/config.json", { cache: "no-store" });
-    if (!res.ok) throw new Error("Failed to load /config.json (" + res.status + ")");
-    AUTH = await res.json();
-
-    if (!AUTH.cognitoDomain || !AUTH.clientId || !AUTH.redirectUri) {
-      throw new Error("config.json missing cognitoDomain/clientId/redirectUri");
-    }
+  function sessionExpired() {
+    window.location.reload();
   }
 
-  // ===================== Auth State =====================
-  function isAuthenticated() {
-    return !!sessionStorage.getItem("access_token");
-  }
-
-  function updateAuthButtons() {
-    const loggedIn = isAuthenticated();
-    document.getElementById("btnLogin").style.display  = loggedIn ? "none" : "inline-block";
-    document.getElementById("btnLogout").style.display = loggedIn ? "inline-block" : "none";
+  async function loadWhoami() {
+    const res = await fetch("/whoami", { cache: "no-store" });
+    if (res.status === 401) { sessionExpired(); return null; }
+    if (!res.ok) throw new Error("whoami failed (" + res.status + ")");
+    return res.json();
   }
 
   function setUiEnabled(enabled) {
-    // Leave header buttons alone; we manage those separately
     const selectors = [
       "#btnRefresh", "#btnNew", "#btnSave", "#btnDelete",
       "#title", "#note",
@@ -274,90 +302,8 @@
       if (el) el.disabled = !enabled;
     });
 
-    // Disable note list clicks when logged out
     document.getElementById("notes").style.pointerEvents = enabled ? "auto" : "none";
     document.getElementById("notes").style.opacity = enabled ? "1" : "0.6";
-  }
-
-  // ===================== OAuth / PKCE =====================
-  function base64UrlEncode(bytes) {
-    let bin = "";
-    const arr = new Uint8Array(bytes);
-    for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-  }
-
-  async function sha256(str) {
-    const enc = new TextEncoder().encode(str);
-    const hash = await crypto.subtle.digest("SHA-256", enc);
-    return new Uint8Array(hash);
-  }
-
-  function randomString(len = 64) {
-    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
-    const bytes = new Uint8Array(len);
-    crypto.getRandomValues(bytes);
-    let out = "";
-    for (let i = 0; i < bytes.length; i++) out += chars[bytes[i] % chars.length];
-    return out;
-  }
-
-  async function startLogin() {
-    if (!AUTH) {
-      setListStatus("Auth config not loaded yet.");
-      return;
-    }
-
-    // PKCE: verifier + challenge
-    const verifier = randomString(64);
-    const challenge = base64UrlEncode(await sha256(verifier));
-
-    // state for CSRF protection
-    const state = randomString(24);
-
-    sessionStorage.setItem("pkce_code_verifier", verifier);
-    sessionStorage.setItem("oauth_state", state);
-
-    const authorizeUrl =
-      "https://" + AUTH.cognitoDomain + "/oauth2/authorize" +
-      "?client_id=" + encodeURIComponent(AUTH.clientId) +
-      "&response_type=code" +
-      "&scope=" + encodeURIComponent("openid email profile") +
-      "&redirect_uri=" + encodeURIComponent(AUTH.redirectUri) +
-      "&state=" + encodeURIComponent(state) +
-      "&code_challenge=" + encodeURIComponent(challenge) +
-      "&code_challenge_method=S256";
-
-    window.location.href = authorizeUrl;
-  }
-
-  function startLogout() {
-    if (!AUTH) {
-      setListStatus("Auth config not loaded yet.");
-      return;
-    }
-
-    // Clear local session first
-    sessionStorage.removeItem("access_token");
-    sessionStorage.removeItem("id_token");
-    sessionStorage.removeItem("refresh_token");
-    sessionStorage.removeItem("expires_in");
-    sessionStorage.removeItem("token_received_at");
-    sessionStorage.removeItem("pkce_code_verifier");
-    sessionStorage.removeItem("oauth_state");
-
-    // Lock UI immediately
-    setUiEnabled(false);
-    updateAuthButtons();
-    setListStatus("Signed out.");
-
-    // Cognito Hosted UI logout
-    const logoutUrl =
-      "https://" + AUTH.cognitoDomain + "/logout" +
-      "?client_id=" + encodeURIComponent(AUTH.clientId) +
-      "&logout_uri=" + encodeURIComponent(window.location.origin + "/index.html");
-
-    window.location.href = logoutUrl;
   }
 
   // ===================== State ======================
@@ -386,20 +332,19 @@
 
   // ===================== Helpers ====================
   async function api(path, method = "GET", body) {
-    console.log(method, API_BASE_URL + path);
-    const headers = { "Content-Type": "application/json" };
-
-    // --------------------------------------------------------------------------
-    // JWT: Send Cognito access token to API Gateway
-    // --------------------------------------------------------------------------
-    const token = sessionStorage.getItem("access_token");
-    if (token) headers["Authorization"] = "Bearer " + token;
-
-    const res = await fetch(API_BASE_URL + path, {
+    // Same origin as the page: the browser sends the ALB session cookie,
+    // and there is no token to attach.
+    const res = await fetch(path, {
       method,
-      headers,
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
       body: body ? JSON.stringify(body) : undefined
     });
+
+    if (res.status === 401) {
+      sessionExpired();
+      throw new Error("Session expired, signing in again...");
+    }
 
     const text = await res.text();
     if (!res.ok) throw new Error(text || res.status);
@@ -510,9 +455,7 @@
     if (notes.length === 0) {
       const empty = document.createElement("div");
       empty.className = "status";
-      empty.textContent = isAuthenticated()
-        ? "No notes yet. Click New to create one."
-        : "Please sign in to view notes.";
+      empty.textContent = "No notes yet. Click New to create one.";
       elNotes.appendChild(empty);
     }
   }
@@ -571,81 +514,63 @@
     }
   });
 
+  // ===================== Who am I ===================
+  const whoModal = document.getElementById("whoModal");
+  const whoJson  = document.getElementById("whoJson");
+
+  async function openWhoami() {
+    setBusy(true);
+    try {
+      const who = await loadWhoami();
+      if (!who) return;
+      whoJson.textContent = JSON.stringify(who, null, 2);
+      whoModal.style.display = "flex";
+    } catch (e) {
+      setListStatus("Error: " + e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function closeWhoami() {
+    whoModal.style.display = "none";
+  }
+
+  whoModal.addEventListener("click", (e) => {
+    if (e.target === whoModal) closeWhoami();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (whoModal.style.display === "flex" && e.key === "Escape") closeWhoami();
+  });
+
   // ===================== Wiring =====================
-  document.getElementById("btnRefresh").addEventListener("click", () => {
-    if (!isAuthenticated()) {
-      setListStatus("Please sign in to continue.");
-      return;
-    }
-    loadNotes();
-  });
-
-  document.getElementById("btnNew").addEventListener("click", () => {
-    if (!isAuthenticated()) {
-      setListStatus("Please sign in to continue.");
-      return;
-    }
-    openModal();
-  });
-
-  document.getElementById("btnSave").addEventListener("click", () => {
-    if (!isAuthenticated()) {
-      setStatus("Please sign in to continue.");
-      return;
-    }
-    saveNote();
-  });
-
-  document.getElementById("btnDelete").addEventListener("click", () => {
-    if (!isAuthenticated()) {
-      setStatus("Please sign in to continue.");
-      return;
-    }
-    deleteNote();
-  });
-
+  document.getElementById("btnRefresh").addEventListener("click", loadNotes);
+  document.getElementById("btnNew").addEventListener("click", openModal);
+  document.getElementById("btnSave").addEventListener("click", saveNote);
+  document.getElementById("btnDelete").addEventListener("click", deleteNote);
   document.getElementById("btnModalCancel").addEventListener("click", closeModal);
-
-  document.getElementById("btnModalCreate").addEventListener("click", () => {
-    if (!isAuthenticated()) {
-      modalStatus.textContent = "Please sign in to continue.";
-      return;
-    }
-    createFromModal();
-  });
-
-  document.getElementById("btnLogin").addEventListener("click", () => {
-    setListStatus("Redirecting to sign-in...");
-    startLogin().catch(e => setListStatus("Login error: " + e.message));
-  });
+  document.getElementById("btnModalCreate").addEventListener("click", createFromModal);
+  document.getElementById("btnWhoami").addEventListener("click", openWhoami);
+  document.getElementById("btnWhoClose").addEventListener("click", closeWhoami);
 
   document.getElementById("btnLogout").addEventListener("click", () => {
+    setUiEnabled(false);
     setListStatus("Signing out...");
-    startLogout();
+    window.location.href = "/logout";
   });
 
   // ===================== Init =======================
   (async function init() {
-    // Lock everything by default
     setUiEnabled(false);
-    setListStatus("Please sign in to continue.");
-    renderNotes();
-
     try {
-      await loadAuthConfig();
-      updateAuthButtons();
-
-      if (!isAuthenticated()) {
-        // Stay locked until the user signs in
-        return;
-      }
-
-      // Logged in: enable UI and load data
+      const who = await loadWhoami();
+      if (!who) return;
+      document.getElementById("whoLabel").textContent = who.signed_in_as || "";
       setUiEnabled(true);
       await loadNotes();
     } catch (e) {
-      // If auth config isn't available, keep everything locked
-      setListStatus("Auth init error: " + e.message);
+      setListStatus("Init error: " + e.message);
     }
   })();
 </script>

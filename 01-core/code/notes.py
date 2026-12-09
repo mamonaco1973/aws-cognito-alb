@@ -1,43 +1,45 @@
 """
-notes.py — Lambda handlers for the Cognito-authenticated Notes CRUD API.
+notes.py — Lambda handlers for the notes CRUD API behind an ALB.
 
-This module consolidates all five CRUD operations into a single Python file.
-Each operation is exposed as a separate top-level handler function so that
-Terraform can wire each one to its own Lambda function (and its own scoped
-IAM role), while keeping the shared code — configuration, helpers, and the
-DynamoDB client — in one place.
+Each operation is a separate top-level handler so Terraform can wire each one
+to its own Lambda function, IAM role and ALB target group, while the shared
+helpers live in one file.
 
-Handler → Lambda function → API Gateway route mapping:
-    create_handler  →  create-note-cognito  →  POST   /notes
-    list_handler    →  list-notes-cognito   →  GET    /notes
-    get_handler     →  get-note-cognito     →  GET    /notes/{id}
-    update_handler  →  update-note-cognito  →  PUT    /notes/{id}
-    delete_handler  →  delete-note-cognito  →  DELETE /notes/{id}
+Handler → Lambda function → ALB listener rule:
+    create_handler  →  create-note-alb  →  POST   /notes
+    list_handler    →  list-notes-alb   →  GET    /notes
+    get_handler     →  get-note-alb     →  GET    /notes/{id}
+    update_handler  →  update-note-alb  →  PUT    /notes/{id}
+    delete_handler  →  delete-note-alb  →  DELETE /notes/{id}
 
 Event format:
-    All handlers receive an API Gateway v2 (HTTP API) payload format 2.0 event.
-    Relevant fields used here:
-        event["body"]                                         — JSON request body (string)
-        event["pathParameters"]["id"]                         — path parameter extracted by API GW
-        event["requestContext"]["authorizer"]["jwt"]["claims"] — JWT claims injected by the
-                                                                 Cognito JWT authorizer
-
-Storage:
-    Amazon DynamoDB with a composite key:
-        PK: owner  (string, Cognito sub claim — one partition per user)
-        SK: id     (string, UUID4)
+    ALB Lambda target events. The fields used here:
+        event["path"]             — e.g. /notes/<id>; the ALB has no path
+                                    parameters, so the id is parsed from it
+        event["body"]             — request body, base64 when
+                                    event["isBase64Encoded"] is true
+        event["headers"]          — lower-case names, including the
+                                    x-amzn-oidc-* headers the ALB adds
 
 Authentication:
-    API Gateway validates the JWT signature against Cognito JWKS before invoking
-    any Lambda. The Lambda then extracts the "sub" claim as the owner, ensuring
-    each user can only read and write their own notes.
+    The ALB signs the user in with Cognito before forwarding, and denies
+    requests without a session with 401 before any function runs. Each
+    handler still checks the signature on x-amzn-oidc-data (alb_auth.py) and
+    uses its "sub" claim as the owner, so each user only reads and writes
+    their own notes.
+
+Storage:
+    DynamoDB, composite key:
+        PK: owner  (Cognito sub)
+        SK: id     (UUID4)
 
 Environment variables:
-    NOTES_TABLE_NAME   The DynamoDB table name injected by Terraform at
-                       deploy time via the Lambda environment block.
-                       All five handlers read this variable.
+    NOTES_TABLE_NAME   the DynamoDB table
+    ALB_ARN, COGNITO_ISSUER, COGNITO_CLIENT_ID
+                       what alb_auth.py expects in the signed header
 """
 
+import base64
 import json
 import os
 import uuid
@@ -46,6 +48,8 @@ from datetime import datetime, timezone
 import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
+
+import alb_auth
 
 # ---------------------------------------------------------------------------
 # Module-level singletons
@@ -65,81 +69,56 @@ dynamodb = boto3.resource("dynamodb")
 # ---------------------------------------------------------------------------
 
 def _response(status_code: int, body: dict) -> dict:
-    """Build an API Gateway-compatible HTTP response dict.
+    """Build an ALB Lambda target response.
 
-    API Gateway v2 (HTTP API) expects Lambda to return a dict with at minimum
-    `statusCode` and `body`.  The body must be a string, so the payload is
-    JSON-serialised here.
-
-    Args:
-        status_code (int): The HTTP status code to return to the caller.
-        body (dict):       The response payload — must be JSON-serialisable.
-
-    Returns:
-        dict: A response object with `statusCode`, `headers`, and `body`.
+    The ALB needs statusCode, a string body and string header values.
     """
     return {
         "statusCode": status_code,
-        "headers": {"Content-Type": "application/json"},
-        "body": json.dumps(body)
+        "headers": {
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+        },
+        "isBase64Encoded": False,
+        "body": json.dumps(body),
     }
 
 
 def _table():
-    """Return the DynamoDB Table resource, validating the environment first.
-
-    Raises:
-        ValueError: If NOTES_TABLE_NAME is not set in the environment.
-
-    Returns:
-        boto3.resources.factory.dynamodb.Table: The DynamoDB table resource.
-    """
+    """Return the DynamoDB Table resource, validating the environment first."""
     if not TABLE_NAME:
         raise ValueError("NOTES_TABLE_NAME environment variable is required")
     return dynamodb.Table(TABLE_NAME)
 
 
 def _get_owner(event: dict) -> str:
-    """Extract the authenticated user identifier from the JWT authorizer context.
-
-    API Gateway HTTP API v2 with a JWT authorizer injects the verified claims
-    into event["requestContext"]["authorizer"]["jwt"]["claims"] before Lambda
-    is invoked.  The "sub" claim is the stable, unique Cognito user identifier
-    and is used as the DynamoDB partition key so each user's notes are isolated.
-
-    Args:
-        event (dict): The Lambda event object from API Gateway.
-
-    Returns:
-        str: The Cognito sub claim for the authenticated caller.
+    """Return the signed-in user's Cognito sub from the ALB's signed header.
 
     Raises:
-        ValueError: If the sub claim is absent or the authorizer context is
-                    missing (indicates an unauthenticated request).
+        ValueError: if alb_auth.verify rejects the request.
     """
     try:
-        claims = event["requestContext"]["authorizer"]["jwt"]["claims"]
-        owner = str(claims.get("sub", "")).strip()
-        if not owner:
-            raise KeyError("sub claim missing")
-        return owner
-    except Exception:
-        raise ValueError("Unauthorized: missing or invalid JWT claims")
+        return alb_auth.verify(event)["claims"]["sub"]
+    except alb_auth.AuthError as exc:
+        print(f"auth rejected: {exc}")
+        raise ValueError(f"Unauthorized: {exc}") from exc
 
 
 def _note_id(event: dict) -> str:
-    """Extract the note ID from the API Gateway path parameters.
-
-    Args:
-        event (dict): The Lambda event object from API Gateway.
-
-    Returns:
-        str: The trimmed note ID, or an empty string if not present.
-    """
-    try:
-        return event.get("pathParameters", {}).get("id", "").strip()
-    except AttributeError:
+    """Parse the note ID from a /notes/<id> path."""
+    path = event.get("path") or ""
+    prefix = "/notes/"
+    if not path.startswith(prefix):
         return ""
+    return path[len(prefix):].strip("/ ")
+
+
+def _body(event: dict) -> dict:
+    """Decode the JSON request body, base64-decoding it first if needed."""
+    raw = event.get("body") or "{}"
+    if event.get("isBase64Encoded"):
+        raw = base64.b64decode(raw).decode("utf-8")
+    return json.loads(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -151,23 +130,23 @@ def create_handler(event, context):
 
     Reads `title` and `note` from the JSON request body, generates a UUID4
     as the composite sort key, records timestamps, and writes the item using
-    put_item.  The owner is derived from the verified Cognito JWT so the note
+    put_item.  The owner is the sub from the ALB-signed header so the note
     is scoped to the authenticated caller.
 
     Request body (JSON):
         {
             "title": "string (required)",
-            "note":  "string (required)"
+            "note":  "string (optional)"
         }
 
     Args:
-        event   (dict): API Gateway v2 HTTP event.
+        event   (dict): ALB target event.
         context (obj):  Lambda context object (unused).
 
     Returns:
         dict: 201 with {"id", "title", "note"} on success.
-              400 if title or note are missing/empty or body is invalid JSON.
-              401 if the JWT authorizer context is absent or invalid.
+              400 if title is missing/empty or the body is invalid JSON.
+              401 if the ALB-signed identity is missing or invalid.
               500 if the DynamoDB write fails or the environment is misconfigured.
     """
     try:
@@ -181,13 +160,11 @@ def create_handler(event, context):
         return _response(401, {"error": str(exc)})
 
     try:
-        payload = json.loads(event.get("body", "{}"))
+        payload = _body(event)
         title   = str(payload.get("title", "")).strip()
         note    = str(payload.get("note", "")).strip()
         if not title:
             raise ValueError("title is required")
-        if not note:
-            raise ValueError("note is required")
     except (ValueError, json.JSONDecodeError) as exc:
         return _response(400, {"error": f"Invalid request body: {str(exc)}"})
 
@@ -224,12 +201,12 @@ def list_handler(event, context):
     user's data isolated.
 
     Args:
-        event   (dict): API Gateway v2 HTTP event.
+        event   (dict): ALB target event.
         context (obj):  Lambda context object (unused).
 
     Returns:
         dict: 200 with {"items": [<note>, ...]} on success.
-              401 if the JWT authorizer context is absent or invalid.
+              401 if the ALB-signed identity is missing or invalid.
               500 if the query fails or the environment is misconfigured.
     """
     try:
@@ -258,14 +235,14 @@ def get_handler(event, context):
     will simply not be found — no explicit ownership check needed.
 
     Args:
-        event   (dict): API Gateway v2 HTTP event.  The note ID is read from
-                        event["pathParameters"]["id"].
+        event   (dict): ALB target event.  The note ID is parsed
+                        from event["path"].
         context (obj):  Lambda context object (unused).
 
     Returns:
         dict: 200 with the full note item dict on success.
               400 if no note ID is present in the path.
-              401 if the JWT authorizer context is absent or invalid.
+              401 if the ALB-signed identity is missing or invalid.
               404 if no item with the given ID exists for this owner.
               500 if the read fails or the environment is misconfigured.
     """
@@ -303,14 +280,14 @@ def update_handler(event, context):
     updates are automatically scoped to the authenticated caller's notes.
 
     Args:
-        event   (dict): API Gateway v2 HTTP event.  Note ID from path params;
+        event   (dict): ALB target event.  Note ID from the path;
                         updated fields from the JSON body.
         context (obj):  Lambda context object (unused).
 
     Returns:
         dict: 200 with {"id", "title", "note"} on success.
-              400 if title/note are missing or the request body is invalid.
-              401 if the JWT authorizer context is absent or invalid.
+              400 if title is missing or the request body is invalid.
+              401 if the ALB-signed identity is missing or invalid.
               404 if the ConditionExpression fails (item does not exist).
               500 if the update fails or the environment is misconfigured.
     """
@@ -329,13 +306,11 @@ def update_handler(event, context):
         return _response(400, {"error": "Note id is required"})
 
     try:
-        payload = json.loads(event.get("body", "{}"))
+        payload = _body(event)
         title   = str(payload.get("title", "")).strip()
         note    = str(payload.get("note", "")).strip()
         if not title:
             raise ValueError("title is required")
-        if not note:
-            raise ValueError("note is required")
     except (ValueError, json.JSONDecodeError) as exc:
         return _response(400, {"error": f"Invalid request body: {str(exc)}"})
 
@@ -374,13 +349,13 @@ def delete_handler(event, context):
     without knowing the victim's owner key.
 
     Args:
-        event   (dict): API Gateway v2 HTTP event.  Note ID from path params.
+        event   (dict): ALB target event.  Note ID from the path.
         context (obj):  Lambda context object (unused).
 
     Returns:
         dict: 200 with {"deleted": True, "id": <id>} on success.
               400 if no note ID is present in the path.
-              401 if the JWT authorizer context is absent or invalid.
+              401 if the ALB-signed identity is missing or invalid.
               500 if the delete fails or the environment is misconfigured.
     """
     try:

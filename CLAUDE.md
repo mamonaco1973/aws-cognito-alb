@@ -1,121 +1,58 @@
-# aws-cognito-app
+# aws-cognito-alb
 
-Serverless CRUD API for managing notes, secured with Amazon Cognito JWT authentication. No EC2 — fully Lambda + API Gateway + DynamoDB, with a static S3-hosted SPA frontend.
+The aws-cognito-app notes CRUD app with sign-in moved into an Application Load Balancer. The ALB runs the Cognito authorization code flow (`authenticate-cognito` listener actions), keeps the session in its own cookie, and forwards to Lambda targets with `x-amzn-oidc-*` headers. No API Gateway, no S3, no token in the browser.
 
 ## Architecture
 
 ```
-Browser → S3 (SPA) → Cognito Hosted UI → callback.html (PKCE) → sessionStorage (JWT)
-                                                                        ↓
-Browser → API Gateway (JWT authorizer) → Lambda (Python 3.14) → DynamoDB (notes-cognito)
+Browser ──HTTPS──> ALB notes-alb (:443, ACM cert, cognito-alb.<zone>)
+   │                 │ no session: page → 302 Hosted UI; API → 401
+   │                 │ /oauth2/idpresponse: ALB swaps code for tokens (client secret)
+   └─ Hosted UI <────┘
+                     │ forward + x-amzn-oidc-identity / -accesstoken / -data (ES256 JWT)
+                     v
+     Lambda targets (python3.14 + PyJWT layer) ──> DynamoDB notes-alb (owner=sub, id)
+         └─ alb_auth.verify(): signer==ALB ARN, iss, client, kid → public-keys.auth.elb.<region>/<kid>
 ```
 
-**AWS services:** API Gateway (HTTP API v2), Lambda, DynamoDB, Cognito User Pool, S3, IAM, CloudWatch Logs
-
-## Project Structure
+## Layout
 
 ```
-aws-cognito-app/
-├── 01-lambdas/          # Backend IaC + Lambda source
-│   └── code/            # Python Lambda handlers
-├── 02-webapp/           # Frontend SPA + S3 upload IaC
-├── apply.sh             # Full deploy (backend → frontend)
-├── destroy.sh           # Full teardown (frontend → backend)
-├── validate.sh          # Post-deploy: prints app URL and OAuth config
-└── check_env.sh         # Validates aws, terraform, jq + AWS credentials
+aws-cognito-alb/
+├── lab.env            # ZONE_NAME (existing public Route 53 zone) + HOST_NAME
+├── 01-core/           # the only Terraform stage
+│   ├── main.tf        # provider, variables, locals (fqdn, issuer, cognito domain)
+│   ├── network.tf     # VPC 10.20.0.0/24, 2 public subnets, IGW (ALB only)
+│   ├── cert.tf        # ACM cert + validation record + alias A record
+│   ├── cognito.tf     # pool, domain, confidential client (callback /oauth2/idpresponse)
+│   ├── dynamodb.tf
+│   ├── lambdas.tf     # local.functions map → roles, functions, layer, target groups
+│   ├── alb.tf         # SG, ALB, :80 redirect, :443 default auth+web, rules
+│   ├── code/          # notes.py, web.py, alb_auth.py, static/
+│   └── build/         # gitignored: layer (build_layer.sh) + zips
+├── build_layer.sh     # pip install pyjwt[crypto] for manylinux2014_x86_64 / cp3.14
+├── apply.sh / destroy.sh / validate.sh / check_env.sh
+└── make_diagram.py    # architecture-{light,dark}.svg
 ```
 
-## Deploy / Destroy
+## Listener rules (alb.tf)
 
-```bash
-./apply.sh      # Full deploy — runs check_env, terraform for both stages, builds config.json
-./destroy.sh    # Full teardown — destroys webapp first, then backend
-./validate.sh   # Print app URL after deploy
-```
+| Priority | Match | Auth | Target |
+|---|---|---|---|
+| 10 | `/favicon.ico`, `/signed-out`, `/logout` | none | web |
+| 20 | GET `/whoami` | deny (401) | web |
+| 30–34 | POST/GET `/notes`, GET/PUT/DELETE `/notes/*` | deny (401) | one function each |
+| default | everything else | authenticate (redirect) | web |
 
-**Prerequisites:** `aws`, `terraform`, `jq` in PATH; AWS credentials configured (`AWS_PROFILE` or env vars).
+## Gotchas
 
-Region is hardcoded to `us-east-1` in the scripts and Terraform providers.
+- ALB → Lambda events: no `pathParameters` (parse `path`), header names lower-case, body may be base64. Responses need string bodies.
+- The web target group has `lambda_multi_value_headers_enabled = true` because `/logout` sets several `Set-Cookie` headers (the ALB session is split into `AWSELBAuthSessionCookie-0` and `-1` with Cognito). That TG's events use `multiValueHeaders`, and responses must too. `alb_auth.headers_of()` accepts both shapes.
+- `x-amzn-oidc-data` header fields: `typ, kid, alg (ES256), iss (pool issuer URL), client, signer (ALB ARN), exp`. The public-key endpoint returns 403 for an unknown kid.
+- `/logout` must also call Cognito `/logout` or the Hosted UI session signs the user straight back in. `logout_uri` must match the client's `logout_urls` exactly (`/signed-out`).
+- `destroy.sh` rebuilds the layer if `01-core/build` is missing, because the `archive_file` data source is read on destroy too.
+- `.gitignore` must not ignore `index.html` (the page lives in `code/static/`).
 
-## Backend: 01-lambdas
+## Testing
 
-Terraform deploys all backend resources. Each Lambda has its own IAM role with least-privilege DynamoDB permissions.
-
-| Route | Lambda file | DynamoDB op |
-|---|---|---|
-| `POST /notes` | `code/create.py` | PutItem |
-| `GET /notes` | `code/list.py` | Query |
-| `GET /notes/{id}` | `code/get.py` | GetItem |
-| `PUT /notes/{id}` | `code/update.py` | UpdateItem |
-| `DELETE /notes/{id}` | `code/delete.py` | DeleteItem |
-
-**DynamoDB table:** `notes-cognito`
-- Partition key: `owner` (Cognito `sub` claim)
-- Sort key: `id` (UUID)
-- Billing: PAY_PER_REQUEST
-
-**Lambda packaging:** All `code/` Python files are zipped together via `archive_file` in `lambda-get.tf`. Handler format: `<filename>.lambda_handler`. Runtime: `python3.14`.
-
-**Environment variable injected into all Lambdas:**
-```
-NOTES_TABLE_NAME=notes-cognito
-```
-
-**API Gateway authorizer:** JWT type, issuer = Cognito User Pool endpoint, audience = app client ID. Validates `Authorization: Bearer <token>` before invoking any Lambda.
-
-**CORS:** Origins `*` (tighten for production), methods GET/POST/PUT/DELETE/OPTIONS.
-
-## Frontend: 02-webapp
-
-Vanilla JS SPA — no build step, no npm.
-
-- `index.html.tmpl` — template with `${API_BASE}` placeholder; `apply.sh` generates `index.html` via `envsubst`
-- `callback.html` — handles Cognito redirect, exchanges auth code for tokens (PKCE), stores tokens in `sessionStorage`
-- `config.json` — generated at deploy time by `apply.sh`; never commit this file
-
-**Generated `config.json` shape:**
-```json
-{
-  "cognitoDomain": "notes-auth-<random>.auth.us-east-1.amazoncognito.com",
-  "clientId": "<cognito-app-client-id>",
-  "redirectUri": "https://cnotes-web-<random>.s3.us-east-1.amazonaws.com/callback.html",
-  "apiBaseUrl": "https://<api-id>.execute-api.us-east-1.amazonaws.com"
-}
-```
-
-The `02-webapp` Terraform module does NOT create the S3 bucket — it uploads to the bucket created by `01-lambdas`. The bucket name is discovered dynamically by prefix `cnotes` in `apply.sh`.
-
-## Cognito
-
-- User Pool: `notes-user-pool`, email-based sign-in
-- Hosted UI domain: `notes-auth-<random>`
-- App client: SPA (no client secret), Authorization Code + PKCE flow, scopes: openid/email/profile
-- Callback URL: `https://<bucket>.s3.<region>.amazonaws.com/callback.html`
-
-## Terraform State
-
-Local state only — `.terraform/` directories inside `01-lambdas/` and `02-webapp/`. No remote backend. Do not delete these directories between apply and destroy.
-
-## Modifying Lambda Code
-
-1. Edit files under `01-lambdas/code/`
-2. Re-run `./apply.sh` — Terraform detects the zip hash change and redeploys affected functions
-
-No local testing setup. Test against deployed infrastructure using `curl` with a JWT from `sessionStorage`.
-
-## Manual API Test
-
-```bash
-JWT="<paste from browser sessionStorage.access_token>"
-BASE="<from validate.sh output>"
-
-curl -H "Authorization: Bearer $JWT" $BASE/notes
-curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json" \
-  -d '{"title":"Test","note":"Body"}' $BASE/notes
-```
-
-## Authorization Model
-
-- API Gateway validates JWT signature against Cognito JWKS before Lambda runs
-- Lambda extracts `sub` claim as `owner`; all DynamoDB keys include `owner` as partition key
-- Users can only read/write their own notes — enforced at the storage layer
+`validate.sh` checks redirects/401s without a user and invokes `list-notes-alb` directly with a forged header (expects 401). For a signed-in test, create a user with `aws cognito-idp admin-create-user --message-action SUPPRESS` + `admin-set-user-password --permanent`, then drive the classic Hosted UI `/login` form (`_csrf`, `username`, `password`) with a cookie jar.

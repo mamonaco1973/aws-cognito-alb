@@ -1,13 +1,20 @@
 #!/bin/bash
+# ================================================================================
+# File: check_env.sh
+# ================================================================================
+#
+# Purpose:
+#   Checks the tools apply.sh needs, the AWS credentials, and that the Route 53
+#   zone named in lab.env exists in this account.
+# ================================================================================
+
+source "$(dirname "$0")/lab.env"
 
 echo "NOTE: Validating that required commands are found in your PATH."
-# List of required commands
-commands=("aws" "terraform" "jq")
+commands=("aws" "terraform" "jq" "curl" "python3")
 
-# Flag to track if all commands are found
 all_found=true
 
-# Iterate through each command and check if it's available
 for cmd in "${commands[@]}"; do
   if ! command -v "$cmd" &> /dev/null; then
     echo "ERROR: $cmd is not found in the current PATH."
@@ -17,7 +24,14 @@ for cmd in "${commands[@]}"; do
   fi
 done
 
-# Final status
+# pip builds the PyJWT layer the Lambda functions use.
+if ! python3 -m pip --version &> /dev/null; then
+  echo "ERROR: pip is not available (python3 -m pip)."
+  all_found=false
+else
+  echo "NOTE: pip is available."
+fi
+
 if [ "$all_found" = true ]; then
   echo "NOTE: All required commands are available."
 else
@@ -27,14 +41,22 @@ fi
 
 echo "NOTE: Checking AWS cli connection."
 
-aws sts get-caller-identity --query "Account" --output text >> /dev/null
-
-# Check the return code of the login command
-if [ $? -ne 0 ]; then
+if ! aws sts get-caller-identity --query "Account" --output text > /dev/null; then
   echo "ERROR: Failed to connect to AWS. Please check your credentials and environment variables."
   exit 1
-else
-  echo "NOTE: Successfully logged into AWS."
 fi
+echo "NOTE: Successfully logged into AWS."
 
+echo "NOTE: Checking Route 53 hosted zone ${ZONE_NAME}."
 
+ZONE_ID=$(aws route53 list-hosted-zones-by-name \
+  --dns-name "${ZONE_NAME}." \
+  --query "HostedZones[?Name=='${ZONE_NAME}.' && Config.PrivateZone==\`false\`].Id | [0]" \
+  --output text)
+
+if [[ -z "${ZONE_ID}" || "${ZONE_ID}" == "None" ]]; then
+  echo "ERROR: No public hosted zone named ${ZONE_NAME} in this account."
+  echo "       Set ZONE_NAME in lab.env to a zone you own."
+  exit 1
+fi
+echo "NOTE: Found zone ${ZONE_NAME} (${ZONE_ID##*/}); app will be https://${HOST_NAME}.${ZONE_NAME}"

@@ -6,9 +6,10 @@ from inline SVG, so a `prefers-color-scheme` media query inside the document is
 silently dropped. The README pairs them with <picture>, which GitHub honours.
 
 A README diagram is studied, not narrated, so it is COMPLETE rather than
-minimal: the browser, the public S3 bucket that serves the page, the Cognito
-user pool it signs in to, the HTTP API and its JWT authorizer, the five Lambda functions with their one-action
-roles, and the DynamoDB table are all on it.
+minimal: the browser, the DNS name and certificate, the Cognito user pool,
+the ALB and the VPC it runs in, the six Lambda functions with their roles,
+the ALB public-key endpoint the functions check signatures against, and the
+DynamoDB table are all on it.
 Run:  python3 make_diagram.py
 """
 
@@ -102,56 +103,73 @@ def gutter_y(r):
 # ------------------------------------------------------------------------------
 # Layout
 # ------------------------------------------------------------------------------
-# The browser sits at the top middle. It loads the page from S3 on the left,
-# then calls the API straight down, which invokes the functions; the table is
-# to their right and the roles to their left.
+# The browser sits at the top middle, with DNS on its left and Cognito on its
+# right. Straight down are the ALB (its VPC to the left, the public-key
+# endpoint to the right) and the functions (roles left, table right).
 #
 # id: (x, y, colour key, icon, title, subtitle[, "dashed"])
 NODES.update({
     "browser":  (COL[1], ROW[0], "navy", "globe", "Browser",
-                 "index.html + callback.html"),
-    "s3":       (COL[0], ROW[0], "store", "layers", "cnotes-web-<hex>",
-                 "public S3 bucket: SPA"),
-    "api":      (COL[1], ROW[1], "amber", "route", "notes-api-cognito",
-                 "HTTP API, Cognito JWT authorizer"),
-    "fn":       (COL[1], ROW[2], "blue", "terminal", "5 Lambda functions",
-                 "python3.14, *-note-cognito"),
-    "role":     (COL[0], ROW[2], "purple", "key", "5 execution roles",
-                 "one DynamoDB action each"),
+                 "no tokens, only the ALB cookie"),
+    "dns":      (COL[0], ROW[0], "local", "file", "cognito-alb.<zone>",
+                 "Route 53 alias + ACM certificate"),
+    "cognito":  (COL[2], ROW[0], "purple", "users", "notes-alb-user-pool",
+                 "Hosted UI; client with a secret"),
+    "alb":      (COL[1], ROW[1], "amber", "route", "notes-alb (ALB)",
+                 ":443 authenticate-cognito"),
+    "vpc":      (COL[0], ROW[1], "navy", "network", "notes-alb-vpc",
+                 "2 public subnets + IGW", "dashed"),
+    "keys":     (COL[2], ROW[1], "local", "key", "ALB public keys",
+                 "public-keys.auth.elb.<region>"),
+    "fn":       (COL[1], ROW[2], "blue", "terminal", "6 Lambda functions",
+                 "python3.14 + PyJWT layer"),
+    "role":     (COL[0], ROW[2], "purple", "key", "6 execution roles",
+                 "at most one DynamoDB action"),
     "ddb":      (COL[2], ROW[2], "store", "database", "DynamoDB",
-                 "notes-cognito: owner (sub) + id"),
-    "cognito":  (COL[2], ROW[0], "purple", "users", "notes-user-pool",
-                 "Hosted UI, code flow + PKCE"),
+                 "notes-alb: owner (sub) + id"),
 })
 
-br, s3, api, fn, role, ddb = (_r("browser"), _r("s3"), _r("api"), _r("fn"),
-                              _r("role"), _r("ddb"))
+br, dns, cg, alb, vpc, keys, fn, role, ddb = (
+    _r("browser"), _r("dns"), _r("cognito"), _r("alb"), _r("vpc"),
+    _r("keys"), _r("fn"), _r("role"), _r("ddb"))
+
+TOKEN_X = alb[2] - 70                      # ALB -> Cognito leaves the ALB top here
+KEY_Y = fn[1] + 28                         # functions -> keys leaves fn here
 
 # id: (path, colour key, label, label_x, label_y, anchor[, "dashed"])
 EDGES = {
-    "e_auth":   (f"M{br[2]},{br[5]} H{_r('cognito')[0] - 5}", "purple",
+    "e_dns":    (f"M{br[0]},{br[5]} H{dns[2] + 5}", "local",
+                 "resolve", gutter_x(0), br[5] - 12, "middle"),
+    "e_login":  (f"M{br[2]},{br[5]} H{cg[0] - 5}", "purple",
                  "sign in", gutter_x(1), br[5] - 12, "middle"),
-    "e_page":   (f"M{br[0]},{br[5]} H{s3[2] + 5}", "store",
-                 "GET page", gutter_x(0), br[5] - 12, "middle"),
-    "e_https":  (f"M{br[4]},{br[3]} V{api[1] - 5}", "line",
-                 "Bearer JWT", br[4] + 14, gutter_y(0) + 6, "start"),
-    "e_proxy":  (f"M{api[4]},{api[3]} V{fn[1] - 5}", "line",
-                 "AWS_PROXY", api[4] + 14, gutter_y(1) + 6, "start"),
+    "e_https":  (f"M{br[4] - 60},{br[3]} V{alb[1] - 5}", "line",
+                 "HTTPS + cookie", br[4] - 46, gutter_y(0) + 6, "start"),
+    "e_token":  (f"M{TOKEN_X},{alb[1]} V{gutter_y(0)} H{cg[4]} V{cg[3] + 5}",
+                 "purple", "code → tokens", cg[4] - 14, gutter_y(0) + 26, "end"),
+    "e_vpc":    (f"M{alb[0]},{alb[5]} H{vpc[2] + 5}", "navy",
+                 "runs in", gutter_x(0), alb[5] - 12, "middle", "dashed"),
+    "e_fwd":    (f"M{alb[4]},{alb[3]} V{fn[1] - 5}", "line",
+                 "forward + x-amzn-oidc-*", alb[4] + 14, gutter_y(1) + 6, "start"),
+    "e_keys":   (f"M{fn[2]},{KEY_Y} H{gutter_x(1)} V{keys[5]} H{keys[0] - 5}",
+                 "local", "verify signature", gutter_x(1) + 10, gutter_y(1) + 6, "start"),
     "e_role":   (f"M{role[2]},{role[5]} H{fn[0] - 5}", "purple",
                  "assumes", gutter_x(0), role[5] - 12, "middle"),
-    "e_ddb":    (f"M{fn[2]},{fn[5]} H{ddb[0] - 5}", "store",
-                 "read / write", gutter_x(1), fn[5] - 12, "middle"),
+    "e_ddb":    (f"M{fn[2]},{fn[5] + 20} H{ddb[0] - 5}", "store",
+                 "read / write", gutter_x(1), fn[5] + 8, "middle"),
 }
 
-ALT = ("A browser loads the single-page app from the public cnotes-web S3 "
-       "bucket and signs in through the Cognito Hosted UI with the "
-       "authorization code flow and PKCE. It calls notes-api-cognito, an HTTP "
-       "API whose JWT authorizer checks the Cognito token on every route, and "
-       "each of the five routes on /notes and /notes/{id} invokes its own "
-       "Python 3.14 Lambda function. The functions use the token's sub claim as "
-       "the owner, so each user reads and writes only their own items in the "
-       "notes-cognito DynamoDB table, and each function's role allows one "
-       "DynamoDB action.")
+ALT = ("A browser resolves cognito-alb in Route 53 and connects over HTTPS to "
+       "notes-alb, an Application Load Balancer in two public subnets of "
+       "notes-alb-vpc, using a DNS-validated ACM certificate. Without a session "
+       "the ALB redirects the page to the notes-alb-user-pool Hosted UI; after "
+       "sign-in the ALB exchanges the authorization code for tokens itself and "
+       "keeps the session in its own cookie, so the browser never holds a "
+       "token. API routes without a session get 401. Signed-in requests are "
+       "forwarded to one of six Python 3.14 Lambda functions with the "
+       "x-amzn-oidc headers added; each function checks the ES256 signature "
+       "on x-amzn-oidc-data against the ALB public-key endpoint and uses the "
+       "sub claim as the owner key in the notes-alb DynamoDB table. Each "
+       "function's role allows at most one DynamoDB action.")
 
 # ------------------------------------------------------------------------------
 # Rendering
