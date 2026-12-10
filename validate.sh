@@ -25,11 +25,15 @@ set -uo pipefail
 cd "$(dirname "$0")"
 source ./lab.env
 
-APP_URL=$(terraform -chdir=01-core output -raw app_url 2>/dev/null)
-COGNITO_DOMAIN=$(terraform -chdir=01-core output -raw cognito_domain 2>/dev/null)
-ALB_ARN=$(terraform -chdir=01-core output -raw alb_arn 2>/dev/null)
-POOL_ID=$(terraform -chdir=01-core output -raw user_pool_id 2>/dev/null)
-CLIENT_ID=$(terraform -chdir=01-core output -raw app_client_id 2>/dev/null)
+# One terraform call for every output: each call costs a provider start-up.
+TF_OUT=$(terraform -chdir=01-core output -json 2>/dev/null || echo '{}')
+tf_out() { jq -r --arg k "$1" '.[$k].value // empty' <<< "${TF_OUT}"; }
+
+APP_URL=$(tf_out app_url)
+COGNITO_DOMAIN=$(tf_out cognito_domain)
+ALB_ARN=$(tf_out alb_arn)
+POOL_ID=$(tf_out user_pool_id)
+CLIENT_ID=$(tf_out app_client_id)
 ISSUER="https://cognito-idp.${AWS_DEFAULT_REGION}.amazonaws.com/${POOL_ID}"
 
 if [[ -z "${APP_URL}" || -z "${COGNITO_DOMAIN}" ]]; then
