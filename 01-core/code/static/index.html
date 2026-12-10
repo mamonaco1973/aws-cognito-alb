@@ -7,169 +7,256 @@
   <meta http-equiv="Pragma" content="no-cache"/>
   <meta http-equiv="Expires" content="0"/>
   <title>Notes Demo (ALB sign-in)</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#020617" media="(prefers-color-scheme: dark)" />
 
   <style>
+    /* ===================== Theme ===================== */
+    /* Follows the system light/dark setting; no toggle. */
+
+    :root {
+      color-scheme: light dark;
+
+      --bg:        #f1f5f9;
+      --surface:   #ffffff;
+      --surface-2: #f8fafc;
+      --border:    #e2e8f0;
+      --text:      #0f172a;
+      --muted:     #64748b;
+      --hover:     #f1f5f9;
+      --active:    #dbeafe;
+      --accent:    #2563eb;
+      --accent-fg: #ffffff;
+      --neutral:   #e2e8f0;
+      --neutral-fg:#0f172a;
+      --danger:    #dc2626;
+      --danger-fg: #ffffff;
+      --backdrop:  rgba(15, 23, 42, 0.45);
+      --shadow:    0 10px 30px rgba(15, 23, 42, 0.18);
+      --focus:     #93c5fd;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg:        #0f172a;
+        --surface:   #020617;
+        --surface-2: #0f172a;
+        --border:    #1e293b;
+        --text:      #e5e7eb;
+        --muted:     #94a3b8;
+        --hover:     #0b1224;
+        --active:    #1e293b;
+        --accent:    #2563eb;
+        --accent-fg: #ffffff;
+        --neutral:   #334155;
+        --neutral-fg:#e5e7eb;
+        --danger:    #dc2626;
+        --danger-fg: #ffffff;
+        --backdrop:  rgba(0, 0, 0, 0.65);
+        --shadow:    0 10px 30px rgba(0, 0, 0, 0.5);
+        --focus:     #1d4ed8;
+      }
+    }
+
+    /* ===================== Base ===================== */
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html { -webkit-text-size-adjust: 100%; }
+
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
-      background: #0f172a;
-      color: #e5e7eb;
+      min-height: 100dvh;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-tap-highlight-color: transparent;
     }
 
     header {
-      padding: 16px;
-      background: #020617;
-      border-bottom: 1px solid #1e293b;
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      padding: 12px 16px;
+      padding-top: max(12px, env(safe-area-inset-top));
+      padding-left: max(16px, env(safe-area-inset-left));
+      padding-right: max(16px, env(safe-area-inset-right));
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
     }
 
-    h1 {
-      margin: 0;
-      font-size: 18px;
+    h1 { margin: 0; font-size: 18px; }
+
+    .who { font-size: 13px; color: var(--muted); font-weight: normal; }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    #whoLabel {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 260px;
     }
 
     main {
       max-width: 1100px;
       margin: 0 auto;
       padding: 16px;
+      padding-left: max(16px, env(safe-area-inset-left));
+      padding-right: max(16px, env(safe-area-inset-right));
+      padding-bottom: max(16px, env(safe-area-inset-bottom));
       display: grid;
       grid-template-columns: 320px 1fr;
       gap: 16px;
-    }
-
-    @media (max-width: 900px) {
-      main { grid-template-columns: 1fr; }
+      align-items: start;
     }
 
     section {
-      background: #020617;
-      border: 1px solid #1e293b;
-      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
       padding: 12px;
+      min-width: 0;
     }
+
+    .toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
+
+    /* ===================== Controls ===================== */
 
     button {
-      padding: 8px 10px;
-      border-radius: 4px;
+      min-height: 36px;
+      padding: 8px 12px;
+      border-radius: 6px;
       border: none;
       cursor: pointer;
-      background: #2563eb;
-      color: white;
-      font-size: 13px;
+      background: var(--accent);
+      color: var(--accent-fg);
+      font: inherit;
+      font-size: 14px;
+      white-space: nowrap;
+      touch-action: manipulation;
     }
 
-    button.secondary { background: #475569; }
-    button.delete { background: #dc2626; }
+    button.secondary { background: var(--neutral); color: var(--neutral-fg); }
+    button.delete    { background: var(--danger);  color: var(--danger-fg); }
+    button:disabled  { opacity: 0.6; cursor: default; }
+
+    button:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible,
+    .note:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
 
     input, textarea {
-      box-sizing: border-box;
+      display: block;
       width: 100%;
-      padding: 8px;
+      padding: 10px;
       margin-bottom: 8px;
-      border-radius: 4px;
-      border: 1px solid #1e293b;
-      background: #020617;
-      color: #e5e7eb;
-      font-size: 13px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 15px;
     }
 
-    textarea { min-height: 180px; }
+    textarea { min-height: 220px; resize: vertical; }
 
     .note {
-      padding: 8px;
-      border-bottom: 1px solid #1e293b;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+      border-radius: 4px;
       cursor: pointer;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
-    .note:hover { background: #020617; }
-    .note.active { background: #1e293b; }
+    .note:last-child { border-bottom: none; }
+
+    @media (hover: hover) {
+      .note:hover { background: var(--hover); }
+    }
+
+    .note.active { background: var(--active); }
 
     .status {
       margin-top: 8px;
       font-size: 12px;
-      color: #94a3b8;
+      color: var(--muted);
       white-space: pre-wrap;
     }
 
-    /* ===================== Modal ===================== */
+    .actions { display: flex; gap: 8px; }
 
-    .modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(0,0,0,0.65);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      z-index: 1000;
+    /* ===================== Dialogs ===================== */
+
+    dialog {
+      width: min(520px, calc(100vw - 24px));
+      max-height: calc(100dvh - 24px);
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: var(--shadow);
+      overflow: hidden;
     }
 
-    .modal {
-      width: 100%;
-      max-width: 520px;
-      background: #020617;
-      border: 1px solid #1e293b;
-      border-radius: 10px;
-      padding: 14px;
-    }
+    dialog.wide { width: min(760px, calc(100vw - 24px)); }
 
-    .modal-header {
+    dialog[open] { display: flex; flex-direction: column; }
+
+    dialog::backdrop { background: var(--backdrop); }
+
+    .dialog-header {
       display: flex;
       align-items: center;
       gap: 8px;
+      padding: 14px 16px 0;
       font-weight: 600;
+      font-size: 16px;
     }
 
-    .modal-body { margin-top: 12px; }
+    .dialog-header .title { flex: 1; min-width: 0; }
 
-    .modal-footer {
-      margin-top: 12px;
+    .dialog-body {
+      padding: 12px 16px;
+      overflow: auto;
+      flex: 1;
+      min-height: 0;
+    }
+
+    .dialog-body p { margin: 0; line-height: 1.5; color: var(--muted); }
+
+    .dialog-footer {
       display: flex;
       justify-content: flex-end;
       gap: 8px;
+      padding: 0 16px 16px;
+      margin: 0;
     }
-
-    /* ===================== Busy State ===================== */
-
-    .busy-overlay {
-      position: fixed;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.35);
-      backdrop-filter: blur(2px);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      z-index: 2000;
-    }
-
-    .busy-overlay.active {
-      display: flex;
-      cursor: wait;
-    }
-
-    .busy-box {
-      padding: 16px 18px;
-      background: #020617;
-      border: 1px solid #1e293b;
-      border-radius: 10px;
-      font-size: 13px;
-      color: #e5e7eb;
-    }
-
-    body.busy { cursor: wait; }
-
-    /* ===================== Who am I ===================== */
-
-    .who { font-size: 13px; color: #94a3b8; }
-
-    .modal.wide { max-width: 760px; }
 
     pre.json {
       margin: 0;
-      max-height: 60vh;
-      overflow: auto;
       padding: 10px;
-      background: #0f172a;
-      border: 1px solid #1e293b;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
       border-radius: 6px;
       font-size: 12px;
       line-height: 1.45;
@@ -177,11 +264,60 @@
       word-break: break-all;
     }
 
-    body.busy button,
-    body.busy input,
-    body.busy textarea {
-      pointer-events: none;
-      opacity: 0.6;
+    /* Busy indicator: a small modal dialog that cannot be dismissed. */
+    #busyDialog {
+      width: auto;
+      padding: 16px 20px;
+      font-size: 14px;
+    }
+
+    #busyDialog::backdrop { background: rgba(0, 0, 0, 0.25); backdrop-filter: blur(2px); }
+
+    body.busy { cursor: wait; }
+
+    /* ===================== Phones ===================== */
+
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; }
+      #notes { max-height: 40dvh; overflow-y: auto; }
+    }
+
+    @media (max-width: 600px) {
+      header { flex-direction: column; align-items: stretch; }
+      .header-actions { justify-content: flex-end; }
+      #whoLabel { flex: 1; max-width: none; }
+
+      main { padding: 12px; gap: 12px; }
+
+      button { min-height: 44px; font-size: 15px; }
+      .toolbar button, .actions button { flex: 1; }
+
+      /* 16px stops iOS Safari zooming into a focused field. */
+      input, textarea { font-size: 16px; }
+      textarea { min-height: 35dvh; }
+
+      .note { padding: 12px 8px; }
+
+      /* Dialogs become bottom sheets. */
+      dialog, dialog.wide {
+        width: 100vw;
+        max-width: 100vw;
+        max-height: 90dvh;
+        margin: auto 0 0;
+        border-radius: 14px 14px 0 0;
+        border-bottom: none;
+      }
+
+      .dialog-footer { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+      .dialog-footer button { flex: 1; }
+
+      #busyDialog {
+        width: auto;
+        max-width: calc(100vw - 48px);
+        margin: auto;
+        border-radius: 12px;
+        border-bottom: 1px solid var(--border);
+      }
     }
   </style>
 </head>
@@ -189,84 +325,90 @@
 <body>
 
 <header>
-  <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-    <h1>Notes Demo <span class="who">· signed in by the load balancer</span></h1>
-    <div style="display:flex; gap:8px; align-items:center;">
-      <span id="whoLabel" class="who"></span>
-      <button id="btnWhoami" class="secondary">Who am I</button>
-      <button id="btnLogout" class="secondary">Sign out</button>
-    </div>
+  <h1>Notes Demo <span class="who">· signed in by the load balancer</span></h1>
+  <div class="header-actions">
+    <span id="whoLabel" class="who"></span>
+    <button id="btnWhoami" class="secondary">Who am I</button>
+    <button id="btnLogout" class="secondary">Sign out</button>
   </div>
 </header>
 
 <main>
 
   <!-- Notes list -->
-  <section>
-    <div style="display:flex; gap:8px; margin-bottom:10px;">
+  <section aria-label="Notes">
+    <div class="toolbar">
       <button id="btnRefresh" class="secondary">Refresh</button>
       <button id="btnNew">New</button>
     </div>
-    <div id="notes"></div>
-    <div id="listStatus" class="status"></div>
+    <div id="notes" role="listbox" aria-label="Your notes"></div>
+    <div id="listStatus" class="status" role="status"></div>
   </section>
 
   <!-- Editor -->
-  <section>
-    <input id="title" placeholder="Title (required)" />
-    <textarea id="note" placeholder="Note (optional)"></textarea>
+  <section id="editor" aria-label="Editor">
+    <input id="title" placeholder="Title (required)" aria-label="Title" />
+    <textarea id="note" placeholder="Note (optional)" aria-label="Note"></textarea>
 
-    <div style="display:flex; gap:8px;">
+    <div class="actions">
       <button id="btnSave">Save</button>
       <button id="btnDelete" class="delete">Delete</button>
     </div>
 
-    <div id="status" class="status"></div>
+    <div id="status" class="status" role="status"></div>
   </section>
 
 </main>
 
-<!-- ===================== New Note Modal ===================== -->
+<!-- ===================== New Note Dialog ===================== -->
 
-<div id="newModal" class="modal-backdrop">
-  <div class="modal">
-    <div class="modal-header">
-      <div>New Note</div>
-      <div style="flex:1;"></div>
-      <button id="btnModalCancel" class="secondary">Cancel</button>
-    </div>
-
-    <div class="modal-body">
-      <input id="modalTitle" placeholder="Title (required)" />
-      <textarea id="modalNote" placeholder="Optional note"></textarea>
-      <div id="modalStatus" class="status"></div>
-    </div>
-
-    <div class="modal-footer">
-      <button id="btnModalCreate">Create</button>
-    </div>
+<dialog id="newDialog" aria-labelledby="newDialogTitle">
+  <div class="dialog-header">
+    <div id="newDialogTitle" class="title">New Note</div>
   </div>
-</div>
-
-<!-- ===================== Who am I Modal ===================== -->
-
-<div id="whoModal" class="modal-backdrop">
-  <div class="modal wide">
-    <div class="modal-header">
-      <div>What the load balancer sent</div>
-      <div style="flex:1;"></div>
-      <button id="btnWhoClose" class="secondary">Close</button>
-    </div>
-    <div class="modal-body">
-      <pre id="whoJson" class="json"></pre>
-    </div>
+  <div class="dialog-body">
+    <input id="modalTitle" placeholder="Title (required)" aria-label="Title" />
+    <textarea id="modalNote" placeholder="Optional note" aria-label="Note"></textarea>
+    <div id="modalStatus" class="status" role="status"></div>
   </div>
-</div>
+  <div class="dialog-footer">
+    <button id="btnModalCancel" class="secondary">Cancel</button>
+    <button id="btnModalCreate">Create</button>
+  </div>
+</dialog>
 
-<!-- Busy Overlay -->
-<div id="busyOverlay" class="busy-overlay">
-  <div class="busy-box">Working…</div>
-</div>
+<!-- ===================== Who am I Dialog ===================== -->
+
+<dialog id="whoDialog" class="wide" aria-labelledby="whoDialogTitle">
+  <div class="dialog-header">
+    <div id="whoDialogTitle" class="title">What the load balancer sent</div>
+  </div>
+  <div class="dialog-body">
+    <pre id="whoJson" class="json"></pre>
+  </div>
+  <form method="dialog" class="dialog-footer">
+    <button value="close" class="secondary">Close</button>
+  </form>
+</dialog>
+
+<!-- ===================== Confirm Dialog ===================== -->
+
+<dialog id="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+  <div class="dialog-header">
+    <div id="confirmTitle" class="title"></div>
+  </div>
+  <div class="dialog-body">
+    <p id="confirmMessage"></p>
+  </div>
+  <form method="dialog" class="dialog-footer">
+    <button value="cancel" class="secondary" autofocus>Cancel</button>
+    <button id="confirmOk" value="ok"></button>
+  </form>
+</dialog>
+
+<!-- ===================== Busy Dialog ===================== -->
+
+<dialog id="busyDialog" aria-live="polite">Working…</dialog>
 
 <script>
   // ===================== Auth =======================
@@ -302,8 +444,8 @@
       if (el) el.disabled = !enabled;
     });
 
-    document.getElementById("notes").style.pointerEvents = enabled ? "auto" : "none";
-    document.getElementById("notes").style.opacity = enabled ? "1" : "0.6";
+    elNotes.style.pointerEvents = enabled ? "auto" : "none";
+    elNotes.style.opacity = enabled ? "1" : "0.6";
   }
 
   // ===================== State ======================
@@ -312,23 +454,75 @@
 
   // ===================== Elements ===================
   const elNotes      = document.getElementById("notes");
+  const elEditor     = document.getElementById("editor");
   const elTitle      = document.getElementById("title");
   const elNote       = document.getElementById("note");
   const elStatus     = document.getElementById("status");
   const elListStatus = document.getElementById("listStatus");
 
-  const modal        = document.getElementById("newModal");
+  const newDialog    = document.getElementById("newDialog");
   const modalTitle   = document.getElementById("modalTitle");
   const modalNote    = document.getElementById("modalNote");
   const modalStatus  = document.getElementById("modalStatus");
 
-  const busyOverlay  = document.getElementById("busyOverlay");
+  const whoDialog    = document.getElementById("whoDialog");
+  const whoJson      = document.getElementById("whoJson");
+
+  const busyDialog   = document.getElementById("busyDialog");
+
+  const narrow = window.matchMedia("(max-width: 900px)");
+
+  // ===================== Dialog helpers =============
+
+  // A click on the ::backdrop lands on the <dialog> element itself, outside
+  // its content box: treat that as Cancel.
+  function closeOnBackdrop(dialog) {
+    dialog.addEventListener("click", (e) => {
+      if (e.target !== dialog) return;
+      const r = dialog.getBoundingClientRect();
+      const inside = e.clientX >= r.left && e.clientX <= r.right &&
+                     e.clientY >= r.top  && e.clientY <= r.bottom;
+      if (!inside) dialog.close("cancel");
+    });
+  }
+
+  // Promise-based replacement for window.confirm().
+  const confirmDialog = document.getElementById("confirmDialog");
+  const confirmOk     = document.getElementById("confirmOk");
+
+  function confirmAction({ title, message, okLabel = "OK", danger = false }) {
+    document.getElementById("confirmTitle").textContent = title;
+    document.getElementById("confirmMessage").textContent = message;
+    confirmOk.textContent = okLabel;
+    confirmOk.className = danger ? "delete" : "";
+    confirmDialog.returnValue = "";
+
+    return new Promise(resolve => {
+      confirmDialog.addEventListener("close",
+        () => resolve(confirmDialog.returnValue === "ok"),
+        { once: true });
+      confirmDialog.showModal();
+    });
+  }
+
+  closeOnBackdrop(confirmDialog);
+  closeOnBackdrop(newDialog);
+  closeOnBackdrop(whoDialog);
 
   // ===================== Busy State =================
+  // Counted, because saveNote() calls loadNotes() while it is still busy.
+  let busyDepth = 0;
+
   function setBusy(isBusy) {
-    document.body.classList.toggle("busy", isBusy);
-    busyOverlay.classList.toggle("active", isBusy);
+    busyDepth = Math.max(0, busyDepth + (isBusy ? 1 : -1));
+    const on = busyDepth > 0;
+    document.body.classList.toggle("busy", on);
+    if (on && !busyDialog.open) busyDialog.showModal();
+    if (!on && busyDialog.open) busyDialog.close();
   }
+
+  // Esc must not dismiss the busy indicator.
+  busyDialog.addEventListener("cancel", (e) => e.preventDefault());
 
   // ===================== Helpers ====================
   async function api(path, method = "GET", body) {
@@ -359,6 +553,12 @@
     elListStatus.textContent = msg || "";
   }
 
+  // On a single-column layout the editor sits below the list: bring it
+  // into view when a note is opened.
+  function showEditor() {
+    if (narrow.matches) elEditor.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   // ===================== CRUD =======================
   async function loadNotes() {
     setBusy(true);
@@ -385,6 +585,7 @@
       selectedId = id;
       renderNotes();
       setStatus("Loaded note");
+      showEditor();
     } catch (e) {
       setStatus("Error loading note: " + e.message);
     } finally {
@@ -398,6 +599,7 @@
 
     if (!title) {
       setStatus("Title is required");
+      elTitle.focus();
       return;
     }
 
@@ -425,7 +627,14 @@
       return;
     }
 
-    if (!confirm("Delete this note?")) return;
+    const title = elTitle.value.trim() || "this note";
+    const ok = await confirmAction({
+      title: "Delete note?",
+      message: `"${title}" will be permanently deleted.`,
+      okLabel: "Delete",
+      danger: true
+    });
+    if (!ok) return;
 
     setBusy(true);
     try {
@@ -448,37 +657,44 @@
       const d = document.createElement("div");
       d.className = "note" + (n.id === selectedId ? " active" : "");
       d.textContent = n.title || "(untitled)";
+      d.tabIndex = 0;
+      d.setAttribute("role", "option");
+      d.setAttribute("aria-selected", n.id === selectedId ? "true" : "false");
       d.addEventListener("click", () => loadNote(n.id));
+      d.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); loadNote(n.id); }
+      });
       elNotes.appendChild(d);
     });
 
     if (notes.length === 0) {
       const empty = document.createElement("div");
       empty.className = "status";
-      empty.textContent = "No notes yet. Click New to create one.";
+      empty.textContent = "No notes yet. Tap New to create one.";
       elNotes.appendChild(empty);
     }
   }
 
-  // ===================== Modal ======================
-  function openModal() {
+  // ===================== New note ===================
+  function openNewDialog() {
     modalTitle.value = "";
     modalNote.value = "";
     modalStatus.textContent = "";
-    modal.style.display = "flex";
-    setTimeout(() => modalTitle.focus(), 0);
+    newDialog.showModal();
+    modalTitle.focus();
   }
 
-  function closeModal() {
-    modal.style.display = "none";
+  function closeNewDialog() {
+    newDialog.close();
   }
 
-  async function createFromModal() {
+  async function createFromDialog() {
     const title = modalTitle.value.trim();
     const note  = modalNote.value || "";
 
     if (!title) {
       modalStatus.textContent = "Title is required";
+      modalTitle.focus();
       return;
     }
 
@@ -492,9 +708,10 @@
       elTitle.value = title;
       elNote.value  = note;
 
-      closeModal();
+      closeNewDialog();
       await loadNotes();
       setStatus("Created note");
+      showEditor();
     } catch (e) {
       modalStatus.textContent = "Error creating note: " + e.message;
     } finally {
@@ -502,57 +719,35 @@
     }
   }
 
-  // Close modal by clicking backdrop
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) closeModal();
-  });
-
-  // Esc closes modal
-  document.addEventListener("keydown", (e) => {
-    if (modal.style.display === "flex" && e.key === "Escape") {
-      closeModal();
-    }
+  // Enter in the title field creates the note.
+  modalTitle.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); createFromDialog(); }
   });
 
   // ===================== Who am I ===================
-  const whoModal = document.getElementById("whoModal");
-  const whoJson  = document.getElementById("whoJson");
-
   async function openWhoami() {
     setBusy(true);
     try {
       const who = await loadWhoami();
       if (!who) return;
       whoJson.textContent = JSON.stringify(who, null, 2);
-      whoModal.style.display = "flex";
     } catch (e) {
       setListStatus("Error: " + e.message);
+      return;
     } finally {
       setBusy(false);
     }
+    whoDialog.showModal();
   }
-
-  function closeWhoami() {
-    whoModal.style.display = "none";
-  }
-
-  whoModal.addEventListener("click", (e) => {
-    if (e.target === whoModal) closeWhoami();
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (whoModal.style.display === "flex" && e.key === "Escape") closeWhoami();
-  });
 
   // ===================== Wiring =====================
   document.getElementById("btnRefresh").addEventListener("click", loadNotes);
-  document.getElementById("btnNew").addEventListener("click", openModal);
+  document.getElementById("btnNew").addEventListener("click", openNewDialog);
   document.getElementById("btnSave").addEventListener("click", saveNote);
   document.getElementById("btnDelete").addEventListener("click", deleteNote);
-  document.getElementById("btnModalCancel").addEventListener("click", closeModal);
-  document.getElementById("btnModalCreate").addEventListener("click", createFromModal);
+  document.getElementById("btnModalCancel").addEventListener("click", closeNewDialog);
+  document.getElementById("btnModalCreate").addEventListener("click", createFromDialog);
   document.getElementById("btnWhoami").addEventListener("click", openWhoami);
-  document.getElementById("btnWhoClose").addEventListener("click", closeWhoami);
 
   document.getElementById("btnLogout").addEventListener("click", () => {
     setUiEnabled(false);
